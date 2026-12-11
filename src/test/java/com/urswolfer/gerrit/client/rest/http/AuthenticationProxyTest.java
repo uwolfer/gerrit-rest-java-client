@@ -126,7 +126,7 @@ public class AuthenticationProxyTest {
 
         Truth.assertThat(failure.getCause()).isInstanceOf(SignInPageException.class);
         Truth.assertThat(((SignInPageException) failure.getCause()).getPageOrigin()).isEqualTo(signInOrigin());
-        Truth.assertThat(failure.getMessage()).contains("answered with a web page from " + signInOrigin());
+        Truth.assertThat(failure.getMessage()).contains("answered its REST API at " + signInOrigin());
         Truth.assertThat(failure.getMessage()).doesNotContain("secret");
     }
 
@@ -362,7 +362,69 @@ public class AuthenticationProxyTest {
         context.setAttribute(HttpClientContext.HTTP_TARGET_HOST, new HttpHost("review.example.org", -1, "https"));
 
         SignInPageException.throwIfSignInPage(
-            new BasicHttpResponse(HttpVersion.HTTP_1_1, 401, "Unauthorized"), context, "http://review.example.org");
+            gerritRefusal(401, "Unauthorized"), context, "http://review.example.org");
+    }
+
+    @Test
+    public void testRefusalsOfGerritNotASignInPage() throws Exception {
+        SignInPageException.throwIfSignInPage(gerritRefusal(401, "Unauthorized"), gerritContext(), "https://review.example.org");
+        SignInPageException.throwIfSignInPage(gerritRefusal(403, "Forbidden"), gerritContext(), "https://review.example.org");
+    }
+
+    /**
+     * As oauth2-proxy answers a request for JSON: Gerrit always asks for its password.
+     */
+    @Test
+    public void testRefusalWithoutChallengeOnGerritsHostASignInPage() {
+        BasicHttpResponse response = new BasicHttpResponse(HttpVersion.HTTP_1_1, 401, "Unauthorized");
+        response.setEntity(new StringEntity("{}", ContentType.APPLICATION_JSON));
+
+        SignInPageException page = Assert.expectThrows(SignInPageException.class,
+            () -> SignInPageException.throwIfSignInPage(response, gerritContext(), "https://review.example.org"));
+
+        Truth.assertThat(page.getPageOrigin()).isEqualTo("https://review.example.org");
+    }
+
+    /**
+     * As oauth2-proxy answers a browser: Gerrit's refusals are no web pages.
+     */
+    @Test
+    public void testRefusalWithAPageOnGerritsHostASignInPage() {
+        BasicHttpResponse response = new BasicHttpResponse(HttpVersion.HTTP_1_1, 403, "Forbidden");
+        response.setEntity(new StringEntity("<html><body>Sign in</body></html>", ContentType.TEXT_HTML));
+
+        Assert.expectThrows(SignInPageException.class,
+            () -> SignInPageException.throwIfSignInPage(response, gerritContext(), "https://review.example.org"));
+    }
+
+    /**
+     * As Apache answers a wrong password where it checks the password for Gerrit.
+     */
+    @Test
+    public void testRefusalWithChallengeAndAPageOnGerritsHostNotASignInPage() throws Exception {
+        BasicHttpResponse response = new BasicHttpResponse(HttpVersion.HTTP_1_1, 401, "Unauthorized");
+        response.addHeader("WWW-Authenticate", "Basic realm=\"Gerrit Code Review\"");
+        response.setEntity(new StringEntity("<html><body>Unauthorized</body></html>", ContentType.TEXT_HTML));
+
+        SignInPageException.throwIfSignInPage(response, gerritContext(), "https://review.example.org");
+    }
+
+    private static HttpClientContext gerritContext() {
+        HttpClientContext context = HttpClientContext.create();
+        context.setAttribute(HttpClientContext.HTTP_TARGET_HOST, new HttpHost("review.example.org", -1, "https"));
+        return context;
+    }
+
+    /**
+     * As Gerrit answers: in plain text, and a 401 with the challenge for its password.
+     */
+    private static HttpResponse gerritRefusal(int status, String reason) {
+        BasicHttpResponse response = new BasicHttpResponse(HttpVersion.HTTP_1_1, status, reason);
+        if (status == 401) {
+            response.addHeader("WWW-Authenticate", "Basic realm=\"Gerrit Code Review\"");
+        }
+        response.setEntity(new StringEntity(reason, ContentType.TEXT_PLAIN));
+        return response;
     }
 
     @Test
